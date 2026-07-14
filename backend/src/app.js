@@ -61,6 +61,141 @@ app.post('/api/process-ai', async (req, res) => {
             return res.status(400).json({ error: 'No records provided' });
         }
 
+        const apiKey = process.env.GEMINI_API_KEY;
+        const validCRMStatuses = ["GOOD_LEAD_FOLLOW_UP", "DID_NOT_CONNECT", "BAD_LEAD", "SALE_DONE"];
+        const validDataSources = ["leads_on_demand", "meridian_tower", "eden_park", "varah_swamy", "sarjapur_plots"];
+
+        // --- DEMO FALLBACK MODE ---
+        // If no GEMINI_API_KEY is defined, map fields programmatically so the app still functions!
+        if (!apiKey) {
+            console.log("⚠️ GEMINI_API_KEY not set. Running in DEMO/HEURISTIC mapping mode...");
+            const processedData = [];
+            let skippedCount = 0;
+
+            for (const record of records) {
+                let name = "";
+                let email = "";
+                let phone = "";
+                let countryCode = "+91";
+                let company = "";
+                let city = "";
+                let state = "";
+                let country = "";
+                let crmStatus = "GOOD_LEAD_FOLLOW_UP";
+                let dataSource = "";
+                let crmNote = "";
+                let possessionTime = "";
+                let description = "";
+                let createdAt = new Date().toISOString();
+
+                // Look through raw key-value pairs
+                for (const [key, value] of Object.entries(record)) {
+                    if (!value) continue;
+                    const valStr = String(value).trim();
+                    const keyLower = key.toLowerCase();
+
+                    if (keyLower.includes('name')) {
+                        name = valStr;
+                    } else if (keyLower.includes('email') || keyLower.includes('mail')) {
+                        email = valStr;
+                    } else if (keyLower.includes('phone') || keyLower.includes('mobile') || keyLower.includes('contact')) {
+                        phone = valStr;
+                    } else if (keyLower.includes('country') && keyLower.includes('code') || keyLower.includes('prefix')) {
+                        countryCode = valStr;
+                    } else if (keyLower.includes('company') || keyLower.includes('org')) {
+                        company = valStr;
+                    } else if (keyLower.includes('city') || keyLower.includes('town')) {
+                        city = valStr;
+                    } else if (keyLower.includes('state') || keyLower.includes('region')) {
+                        state = valStr;
+                    } else if (keyLower.includes('country')) {
+                        country = valStr;
+                    } else if (keyLower.includes('status')) {
+                        const upperVal = valStr.toUpperCase();
+                        if (upperVal.includes('CONNECT')) crmStatus = "DID_NOT_CONNECT";
+                        else if (upperVal.includes('BAD') || upperVal.includes('JUNK') || upperVal.includes('NOT')) crmStatus = "BAD_LEAD";
+                        else if (upperVal.includes('SALE') || upperVal.includes('DONE')) crmStatus = "SALE_DONE";
+                    } else if (keyLower.includes('source') || keyLower.includes('tag')) {
+                        dataSource = valStr;
+                    } else if (keyLower.includes('note') || keyLower.includes('remark') || keyLower.includes('comment')) {
+                        crmNote = valStr;
+                    } else if (keyLower.includes('possession')) {
+                        possessionTime = valStr;
+                    } else if (keyLower.includes('desc')) {
+                        description = valStr;
+                    } else if (keyLower.includes('date') || keyLower.includes('time') || keyLower.includes('registered')) {
+                        createdAt = valStr;
+                    } else {
+                        crmNote += (crmNote ? " | " : "") + `${key}: ${valStr}`;
+                    }
+                }
+
+                // Check Rule 7: Skip records with neither email nor phone
+                const hasEmail = email && email.trim().length > 0;
+                const hasMobile = phone && phone.trim().length > 0;
+
+                if (!hasEmail && !hasMobile) {
+                    skippedCount++;
+                    continue;
+                }
+
+                // Clean phone number / country code
+                if (phone.startsWith('+')) {
+                    const match = phone.match(/^(\+\d+)\s*(.*)$/);
+                    if (match) {
+                        countryCode = match[1];
+                        phone = match[2];
+                    }
+                }
+
+                // Map data source to allowed list
+                let matchedSource = "";
+                const cleanSource = dataSource.toLowerCase().replace(/[\s_-]/g, '');
+                for (const validSrc of validDataSources) {
+                    const cleanValid = validSrc.replace(/_/g, '');
+                    if (cleanSource.includes(cleanValid) || cleanValid.includes(cleanSource)) {
+                        matchedSource = validSrc;
+                        break;
+                    }
+                }
+
+                // Normalize date
+                let finalDate = new Date().toISOString();
+                try {
+                    const d = new Date(createdAt);
+                    if (!isNaN(d.getTime())) {
+                        finalDate = d.toISOString();
+                    }
+                } catch(e){}
+
+                processedData.push({
+                    created_at: finalDate,
+                    name: name || "Unknown Lead",
+                    email,
+                    country_code: countryCode,
+                    mobile_without_country_code: phone,
+                    company,
+                    city,
+                    state,
+                    country,
+                    lead_owner: "Demo Representative",
+                    crm_status: crmStatus,
+                    crm_note: crmNote || "Imported via Demo Mode.",
+                    data_source: matchedSource,
+                    possession_time: possessionTime,
+                    description
+                });
+            }
+
+            return res.status(200).json({ 
+                success: true, 
+                demo: true,
+                processedData,
+                skippedCount,
+                totalCount: records.length
+            });
+        }
+
         // Define a strict schema for Gemini to respond with.
         // This guarantees that we get valid, structured JSON without code blocks or random text!
         const leadSchema = {
@@ -161,9 +296,6 @@ Here are the strict extraction rules you must follow:
             console.error("Failed to parse JSON response from Gemini:", aiResponse);
             throw new Error("Gemini returned invalid JSON structure");
         }
-
-        const validCRMStatuses = ["GOOD_LEAD_FOLLOW_UP", "DID_NOT_CONNECT", "BAD_LEAD", "SALE_DONE"];
-        const validDataSources = ["leads_on_demand", "meridian_tower", "eden_park", "varah_swamy", "sarjapur_plots"];
 
         const processedData = [];
         let skippedCount = 0;
